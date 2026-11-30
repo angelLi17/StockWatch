@@ -40,6 +40,9 @@ export const config = {
   clientOrigin: process.env.CLIENT_ORIGIN ?? "http://localhost:5173",
   mongoUri: required("MONGODB_URI"),
   finnhubApiKey: required("FINNHUB_API_KEY"),
+  // Optional: daily price history for the backtester and sentiment stats. Without it,
+  // the server falls back to Yahoo Finance, which sometimes rate-limits.
+  tiingoApiKey: process.env.TIINGO_API_KEY?.trim() || null,
   firebase: {
     projectId: required("FIREBASE_PROJECT_ID"),
     clientEmail: required("FIREBASE_CLIENT_EMAIL"),

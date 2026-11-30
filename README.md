@@ -9,12 +9,13 @@ Search stocks, keep a personal watchlist, and get price alerts. Built for the Fu
 React ──Firebase SDK──► Firebase Auth (login, returns ID token)
 React ──Axios + Bearer token──► Express ──verifyIdToken──► uid
                                 Express ──► MongoDB (watchlist, alerts, symbol cache)
-                                Express ──► Finnhub (quotes, search, profiles)
+                                Express ──► Finnhub (quotes, search, profiles, company news)
+                                Express ──► Tiingo (daily price history for backtests)
 ```
 
 ## Setup
 
-1. `cp server/.env.example server/.env` and fill in MongoDB, Finnhub, and Firebase Admin values.
+1. `cp server/.env.example server/.env` and fill in MongoDB, Finnhub, Tiingo, and Firebase Admin values.
 2. `cp client/.env.example client/.env.local` and fill in the Firebase web config.
 3. Install and run (two terminals):
 
@@ -38,7 +39,14 @@ cd client && npm install && npm run dev   # http://localhost:5173
 | DELETE | `/api/watchlist/:ticker` | ✓ | Remove a symbol |
 | GET / POST | `/api/alerts` | ✓ | List / create `{ ticker, condition: above\|below\|percentUp\|percentDown, value }` |
 | PATCH / DELETE | `/api/alerts/:id` | ✓ | Update or re-arm / delete |
+| POST | `/api/backtest` | ✓ | Run a rule-based strategy on a watchlist symbol `{ ticker, strategy: { entry, exit, stopLossPct?, takeProfitPct? }, from, to, initialCash?, costPct? }`. Returns `202 { status: "loading" }` while a news-based strategy waits for the ticker's year of news |
 
-News sentiment uses Finnhub's free `/company-news` endpoint (one year, North American companies) and scores each headline with a small word list in `server/src/services/sentimentLexicon.ts`. It is not the analyst-based Buy / Hold / Sell rating. Daily price history comes from Yahoo Finance's public chart endpoint, because Finnhub's daily candles need a paid plan. Both are cached in MongoDB.
+### Backtester
+
+The Backtest page lets you build buy and sell rules from conditions like "RSI (14) is below 30" or "Moving average (20 days) crosses above Moving average (50 days)". Conditions compare any two of: price, simple or exponential moving average, RSI, % change over N days, 7-day news sentiment, or a fixed number. Each rule matches when *all* or *any* of its conditions are true, with an optional stop loss and take profit. Presets: Price above average, Buy the dip, RSI, Moving-average crossover, News sentiment.
+
+Rules are checked at each day's close and the trade fills at the next day's open, so results never use information from the future. It is long only (fully invested or in cash), charges the chosen cost on every buy and sell, and compares against buying and holding from the first day. The engine is a pure function in `server/src/services/backtest.ts` with unit tests (`cd server && npm test`).
+
+News sentiment uses Finnhub's free `/company-news` endpoint (one year, North American companies) and scores each headline with a small word list in `server/src/services/sentimentLexicon.ts`. It is not the analyst-based Buy / Hold / Sell rating. Daily price history comes from Tiingo's free end-of-day API (set `TIINGO_API_KEY`), because Finnhub's daily candles need a paid plan. Without a Tiingo key, or if Tiingo fails, the server falls back to Yahoo Finance's public chart endpoint, which sometimes rate-limits. Both news and prices are cached in MongoDB.
 
 Alerts are checked every minute by a cron job. If `SMTP_*` is set in `server/.env`, triggered alerts are also emailed.

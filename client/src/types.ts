@@ -99,3 +99,63 @@ export interface Sentiment {
   history?: SentimentHistory
   error?: string
 }
+
+// Backtester (POST /api/backtest). Mirrors server/src/services/backtest.ts.
+export type Operand =
+  | { kind: 'price' }
+  | { kind: 'sma'; period: number }
+  | { kind: 'ema'; period: number }
+  | { kind: 'rsi'; period: number }
+  | { kind: 'change'; period: number }
+  | { kind: 'sentiment' }
+  | { kind: 'value'; value: number }
+
+export type OperandKind = Operand['kind']
+export type Comparison = 'above' | 'below' | 'crossesAbove' | 'crossesBelow'
+
+export interface Condition {
+  left: Operand
+  op: Comparison
+  right: Operand
+}
+
+export interface RuleGroup {
+  match: 'all' | 'any'
+  conditions: Condition[]
+}
+
+export interface Strategy {
+  entry: RuleGroup
+  exit: RuleGroup
+  stopLossPct: number | null
+  takeProfitPct: number | null
+}
+
+export interface BacktestTrade {
+  entryDate: string
+  entryPrice: number
+  exitDate: string
+  exitPrice: number
+  returnPct: number
+  reason: 'rule' | 'stopLoss' | 'takeProfit' | 'open'
+}
+
+export interface BacktestResult {
+  status: 'ready'
+  ticker: string
+  from: string
+  to: string
+  newsFrom: string | null
+  stats: {
+    finalValue: number
+    totalReturnPct: number
+    buyHoldReturnPct: number
+    maxDrawdownPct: number
+    buyHoldMaxDrawdownPct: number
+    tradeCount: number
+    winRatePct: number | null
+    exposurePct: number
+  }
+  trades: BacktestTrade[]
+  equity: { date: string; strategy: number; buyHold: number }[]
+}

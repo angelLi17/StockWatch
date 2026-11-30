@@ -1,5 +1,7 @@
 import axios from "axios";
+import { config } from "../config.js";
 import { PriceCache } from "../models/PriceCache.js";
+import { addDays, today } from "./dates.js";
 import { getDailyCandles, type DailyBar } from "./finnhub.js";
 
 export type { DailyBar };
@@ -7,9 +9,30 @@ export type { DailyBar };
 const REFRESH_MS = 6 * 60 * 60 * 1000;
 const YEARS = 5;
 
-// Finnhub's daily candles need a paid plan, so price history comes from Yahoo Finance's
-// public chart endpoint (no API key). Prices are adjusted for splits and dividends so
-// returns across a split are correct.
+// Finnhub's daily candles need a paid plan, so price history comes from Tiingo's free
+// end-of-day API (needs TIINGO_API_KEY), with Yahoo Finance's public chart endpoint as a
+// fallback. Prices are adjusted for splits and dividends so returns across a split are correct.
+async function fetchFromTiingo(ticker: string, apiKey: string): Promise<DailyBar[]> {
+  // Tiingo writes share classes with a dash: BRK.B → BRK-B.
+  const symbol = encodeURIComponent(ticker.replace(/\./g, "-"));
+  const { data } = await axios.get(`https://api.tiingo.com/tiingo/daily/${symbol}/prices`, {
+    params: { startDate: addDays(today(), -YEARS * 366) },
+    headers: { Authorization: `Token ${apiKey}` },
+    timeout: 15_000,
+  });
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((d) => d && typeof d.date === "string" && d.adjClose > 0 && d.adjOpen > 0)
+    .map((d) => ({
+      date: d.date.slice(0, 10),
+      open: d.adjOpen,
+      high: d.adjHigh,
+      low: d.adjLow,
+      close: d.adjClose,
+      volume: d.adjVolume ?? d.volume ?? 0,
+    }));
+}
+
 async function fetchFromYahoo(ticker: string): Promise<DailyBar[]> {
   const { data } = await axios.get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}`, {
     params: { range: `${YEARS}y`, interval: "1d", includeAdjustedClose: true },
@@ -41,6 +64,14 @@ async function fetchFromYahoo(ticker: string): Promise<DailyBar[]> {
 }
 
 async function fetchBars(ticker: string): Promise<DailyBar[]> {
+  if (config.tiingoApiKey) {
+    try {
+      const bars = await fetchFromTiingo(ticker, config.tiingoApiKey);
+      if (bars.length > 0) return bars;
+    } catch (err) {
+      console.warn(`[prices] Tiingo history for ${ticker} failed, trying Yahoo:`, (err as Error).message);
+    }
+  }
   try {
     const bars = await fetchFromYahoo(ticker);
     if (bars.length > 0) return bars;
