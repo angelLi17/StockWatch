@@ -140,7 +140,7 @@ export default function SymbolsPage() {
 
       <p className="text-xs text-dim">
         News sentiment scores Finnhub company headlines from the last 7 days on a −1 to +1 scale using a simple word list. Headlines
-        with no sentiment words are counted but not averaged. Above +0.30 is Buy, below −0.30 is Sell, otherwise Hold. North American
+        with no sentiment words are counted but not averaged, and a score needs at least 3 headlines with sentiment words. Above +0.30 is Buy, below −0.30 is Sell, otherwise Hold. North American
         companies only; ETFs usually have no news. Not investment advice.
       </p>
     </div>

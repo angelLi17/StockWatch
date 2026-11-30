@@ -143,16 +143,24 @@ export function hasFullHistory(doc: CacheDoc | null): boolean {
   return Boolean(doc?.coveredFrom && doc.coveredFrom <= addDays(historyStart(), 3));
 }
 
-// The full year of news. The first load for a ticker takes about a dozen Finnhub calls.
+// The full year of news. The first load for a ticker takes a dozen Finnhub calls, or a few
+// hundred for a heavily covered stock like AAPL. It works backwards from the oldest day already
+// cached and saves each 30-day chunk as it goes, so a failed call or a server restart only loses
+// the chunk in progress, and the covered range always stays one unbroken stretch.
 export async function syncHistory(ticker: string): Promise<CacheDoc> {
   const doc = await syncRecent(ticker);
   if (hasFullHistory(doc)) return doc;
 
   return once(`${ticker}:history`, async () => {
     const from = historyStart();
-    const to = addDays(doc.coveredFrom ?? today(), -1);
-    const fetched = to >= from ? await fetchRange(ticker, from, to) : [];
-    return merge(ticker, from, to < from ? from : to, fetched, false);
+    let latest = doc;
+    let end = addDays(doc.coveredFrom ?? today(), -1);
+    while (end >= from) {
+      const start = addDays(end, -(CHUNK_DAYS - 1)) > from ? addDays(end, -(CHUNK_DAYS - 1)) : from;
+      latest = await merge(ticker, start, end, await fetchWindow(ticker, start, end), false);
+      end = addDays(start, -1);
+    }
+    return latest;
   });
 }
 
@@ -178,11 +186,15 @@ export function signalFor(score: number | null): SentimentSignal | null {
   return "hold";
 }
 
+// A score needs at least this many headlines with sentiment words, so one upgrade headline
+// in a quiet week doesn't turn into a Buy. The past-cases stats use the same minimum.
+export const MIN_SCORED_HEADLINES = 3;
+
 // Neutral headlines (no signal words, score 0) are counted but left out of the average,
 // otherwise routine "XYZ to report earnings on Tuesday" stories would drown everything out.
 export function averageScore(scores: number[]): number | null {
   const scored = scores.filter((s) => s !== 0);
-  if (scored.length === 0) return null;
+  if (scored.length < MIN_SCORED_HEADLINES) return null;
   return round2(scored.reduce((sum, s) => sum + s, 0) / scored.length);
 }
 

@@ -1,11 +1,10 @@
 import { addDays } from "./dates.js";
-import { CURRENT_WINDOW_DAYS, type DailySentiment } from "./news.js";
+import { CURRENT_WINDOW_DAYS, MIN_SCORED_HEADLINES, type DailySentiment } from "./news.js";
 import type { DailyBar } from "./prices.js";
 import { round2 } from "./sentimentLexicon.js";
 
 // Sentiment bands used to find "similar" days in the past.
 const BAND_EDGES = [-1, -0.5, -0.3, -0.1, 0.1, 0.3, 0.5, 1];
-const MIN_HEADLINES = 3; // a day needs at least this many scored headlines in its window to count
 
 export function bandFor(score: number): [number, number] {
   for (let i = 0; i < BAND_EDGES.length - 1; i++) {
@@ -25,7 +24,7 @@ export function rollingSentiment(days: Map<string, DailySentiment>, date: string
       scored += d.scored;
     }
   }
-  return scored >= MIN_HEADLINES ? { score: sum / scored, scored } : null;
+  return scored >= MIN_SCORED_HEADLINES ? { score: sum / scored, scored } : null;
 }
 
 export interface MoveStats {

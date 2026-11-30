@@ -10,23 +10,28 @@ const finnhub = axios.create({
 
 // The free plan allows 60 calls a minute. Loading a year of news takes a dozen calls per
 // ticker, so queue requests to stay under the limit instead of failing with 429.
+// News may only use part of the budget, so quotes for the price table never wait behind
+// a big background news load.
 const CALLS_PER_MINUTE = 50;
+const NEWS_CALLS_PER_MINUTE = 30;
 const recentCalls: number[] = [];
 
-async function waitForSlot(): Promise<void> {
+async function waitForSlot(limit: number): Promise<void> {
   for (;;) {
     const now = Date.now();
     while (recentCalls.length > 0 && now - recentCalls[0]! >= 60_000) recentCalls.shift();
-    if (recentCalls.length < CALLS_PER_MINUTE) {
+    if (recentCalls.length < limit) {
       recentCalls.push(now);
       return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 60_000 - (now - recentCalls[0]!) + 50));
+    // Wait until enough old calls have aged out to get under this request's limit.
+    const freesAt = recentCalls[recentCalls.length - limit]!;
+    await new Promise((resolve) => setTimeout(resolve, 60_000 - (now - freesAt) + 50));
   }
 }
 
 finnhub.interceptors.request.use(async (request) => {
-  await waitForSlot();
+  await waitForSlot(request.url === "/company-news" ? NEWS_CALLS_PER_MINUTE : CALLS_PER_MINUTE);
   return request;
 });
 

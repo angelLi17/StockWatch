@@ -71,7 +71,11 @@ const PHRASES: [string[], number][] = [
   [["stock", "split"], 0.5],
 ];
 
-const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "doesn't", "doesnt", "didn't", "didnt", "won't", "wont", "can't", "cant", "fails", "lack", "lacks"]);
+const NEGATIONS = new Set(["not", "no", "never", "without", "isn't", "isnt", "doesn't", "doesnt", "didn't", "didnt", "won't", "wont", "can't", "cant", "lack", "lacks"]);
+
+// "fails to beat" should read as negative, but "merger fails, shares plunge" must not turn
+// "plunge" positive. So these words only flip positive words that follow them.
+const FAILURE_WORDS = new Set(["fail", "fails", "failed"]);
 
 function tokenize(text: string): string[] {
   return text
@@ -105,8 +109,10 @@ export function scoreHeadline(headline: string): number {
 
     if (weight !== 0) {
       // "not strong", "no growth": a negation within the previous 3 words flips the sign.
+      // "fails to beat": a failure word flips only positive words.
       const before = tokens.slice(Math.max(0, i - 3), i);
       if (before.some((t) => NEGATIONS.has(t))) weight = -weight;
+      else if (weight > 0 && before.some((t) => FAILURE_WORDS.has(t))) weight = -weight;
       raw += weight;
     }
     i += length - 1;

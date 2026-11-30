@@ -26,7 +26,11 @@ export function SentimentScore({ sentiment }: { sentiment: Sentiment | undefined
   if (sentiment.score === null) {
     return (
       <span className="text-base font-normal text-muted">
-        {sentiment.articleCount === 0 ? 'No recent news' : `No signal in ${sentiment.articleCount} headlines`}
+        {sentiment.articleCount === 0
+          ? 'No recent news'
+          : sentiment.scoredCount === 0
+            ? `No signal in ${sentiment.articleCount} headlines`
+            : `Not enough news (${sentiment.scoredCount} of ${sentiment.articleCount} headlines)`}
       </span>
     )
   }
