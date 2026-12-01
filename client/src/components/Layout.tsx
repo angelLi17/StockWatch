@@ -8,6 +8,7 @@ const navItems = [
   { to: '/alerts', label: 'Alerts' },
   { to: '/watchlist', label: 'Watchlist' },
   { to: '/symbols', label: 'Symbols' },
+  { to: '/backtest', label: 'Backtest' },
 ]
 
 export default function Layout() {
@@ -46,7 +47,7 @@ export default function Layout() {
               key={item.to}
               to={item.to}
               className={({ isActive }) =>
-                `rounded-full px-6 py-2 text-sm font-medium transition-colors sm:px-10 ${
+                `rounded-full px-4 py-2 text-sm font-medium transition-colors sm:px-10 ${
                   isActive ? 'text-ink' : 'text-dim hover:text-soft'
                 }`
               }
