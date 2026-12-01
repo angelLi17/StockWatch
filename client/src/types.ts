@@ -105,8 +105,15 @@ export type Operand =
   | { kind: 'price' }
   | { kind: 'sma'; period: number }
   | { kind: 'ema'; period: number }
+  | { kind: 'wma'; period: number }
   | { kind: 'rsi'; period: number }
   | { kind: 'change'; period: number }
+  | { kind: 'macd'; line: 'macd' | 'signal' | 'histogram'; fast: number; slow: number; signal: number }
+  | { kind: 'bollinger'; band: 'upper' | 'middle' | 'lower'; period: number; deviations: number }
+  | { kind: 'high'; period: number }
+  | { kind: 'low'; period: number }
+  | { kind: 'volume' }
+  | { kind: 'avgVolume'; period: number }
   | { kind: 'sentiment' }
   | { kind: 'value'; value: number }
 
@@ -158,4 +165,33 @@ export interface BacktestResult {
   }
   trades: BacktestTrade[]
   equity: { date: string; strategy: number; buyHold: number }[]
+}
+
+// Optimizer (POST /api/backtest/optimize). Mirrors server/src/services/optimizer.ts.
+export interface Sweep {
+  path: string
+  from: number
+  to: number
+  step: number
+}
+
+export interface OptimizeSummary {
+  totalReturnPct: number
+  maxDrawdownPct: number
+  tradeCount: number
+  winRatePct: number | null
+}
+
+export interface OptimizeResult {
+  status: 'ready'
+  ticker: string
+  maxCombinations: number
+  train: { from: string; to: string; buyHoldReturnPct: number }
+  test: { from: string; to: string; buyHoldReturnPct: number }
+  combinations: number
+  skipped: number
+  beatTrain: number
+  beatTest: number
+  other: { ticker: string; buyHoldReturnPct: number; beat: number } | null // the second stock, if picked
+  top: { values: number[]; strategy: Strategy; train: OptimizeSummary; test: OptimizeSummary; other?: OptimizeSummary }[]
 }

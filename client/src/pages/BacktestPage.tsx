@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { EquityChart } from '../components/EquityChart'
+import { Optimizer } from '../components/Optimizer'
 import { RuleBuilder } from '../components/RuleBuilder'
 import { Button, DataTable, ErrorMessage, Select } from '../components/ui'
 import { api, getErrorMessage } from '../lib/api'
+import { conditionProblem, indicatorInfo } from '../lib/indicators'
 import { formatPercent, formatPrice } from '../lib/format'
 import type { BacktestResult, BacktestTrade, Condition, Operand, Strategy } from '../types'
 
@@ -14,6 +16,8 @@ const LOADING_POLL_MS = 15_000
 const rsi14: Operand = { kind: 'rsi', period: 14 }
 const num = (value: number): Operand => ({ kind: 'value', value })
 const when = (left: Operand, op: Condition['op'], right: Operand): Condition => ({ left, op, right })
+const macdLine = (line: 'macd' | 'signal'): Operand => ({ kind: 'macd', line, fast: 12, slow: 26, signal: 9 })
+const band = (b: 'upper' | 'middle' | 'lower'): Operand => ({ kind: 'bollinger', band: b, period: 20, deviations: 2 })
 
 const PRESETS: { id: string; name: string; description: string; strategy: Strategy }[] = [
   {
@@ -61,6 +65,42 @@ const PRESETS: { id: string; name: string; description: string; strategy: Strate
     },
   },
   {
+    id: 'macd',
+    name: 'MACD',
+    description: 'Buy when the MACD line (12, 26) crosses above its 9-day signal line; sell when it crosses back below.',
+    strategy: {
+      entry: { match: 'all', conditions: [when(macdLine('macd'), 'crossesAbove', macdLine('signal'))] },
+      exit: { match: 'all', conditions: [when(macdLine('macd'), 'crossesBelow', macdLine('signal'))] },
+      stopLossPct: null,
+      takeProfitPct: null,
+    },
+  },
+  {
+    id: 'bollinger',
+    name: 'Bollinger bounce',
+    description: 'Buy when the price closes below the lower Bollinger band (20 days, 2 std devs); sell when it gets back above the middle band.',
+    strategy: {
+      entry: { match: 'all', conditions: [when({ kind: 'price' }, 'below', band('lower'))] },
+      exit: { match: 'all', conditions: [when({ kind: 'price' }, 'above', band('middle'))] },
+      stopLossPct: null,
+      takeProfitPct: null,
+    },
+  },
+  {
+    id: 'breakout',
+    name: 'Breakout on volume',
+    description: 'Buy when the price closes above its previous 20-day high on above-average volume; sell when it closes below its previous 10-day low.',
+    strategy: {
+      entry: {
+        match: 'all',
+        conditions: [when({ kind: 'price' }, 'above', { kind: 'high', period: 20 }), when({ kind: 'volume' }, 'above', { kind: 'avgVolume', period: 20 })],
+      },
+      exit: { match: 'all', conditions: [when({ kind: 'price' }, 'below', { kind: 'low', period: 10 })] },
+      stopLossPct: null,
+      takeProfitPct: null,
+    },
+  },
+  {
     id: 'news',
     name: 'News sentiment',
     description: 'Buy when the 7-day news score goes above +0.30; sell when it falls below −0.30. News covers the last year only.',
@@ -94,11 +134,19 @@ const usesNews = (s: Strategy) =>
 
 // Find the first number field the user left blank or made invalid.
 function problemWith(s: Strategy): string {
+  for (const c of [...s.entry.conditions, ...s.exit.conditions]) {
+    const problem = conditionProblem(c)
+    if (problem) return problem
+  }
   const operands = [...s.entry.conditions, ...s.exit.conditions].flatMap((c) => [c.left, c.right])
   for (const o of operands) {
-    if ('period' in o && (!Number.isInteger(o.period) || o.period < (o.kind === 'change' ? 1 : 2) || o.period > 200))
-      return 'Indicator periods must be whole numbers of days between 2 and 200 (1 for % change).'
-    if (o.kind === 'value' && !Number.isFinite(o.value)) return 'Fill in every number in your rules.'
+    const rec = o as unknown as Record<string, number>
+    for (const n of indicatorInfo(o.kind).numbers) {
+      const v = rec[n.key]!
+      if (!Number.isFinite(v)) return 'Fill in every number in your rules.'
+      if (v < n.min || v > n.max || (n.integer && !Number.isInteger(v)))
+        return `${indicatorInfo(o.kind).label} ${n.label} must be ${n.integer ? 'a whole number ' : ''}between ${n.min} and ${n.max}.`
+    }
   }
   if (s.entry.conditions.length === 0) return 'Add at least one Buy condition.'
   if (s.stopLossPct != null && !(s.stopLossPct > 0 && s.stopLossPct <= 100)) return 'Stop loss must be between 0 and 100%.'
@@ -122,6 +170,7 @@ export default function BacktestPage() {
   const [waitingForNews, setWaitingForNews] = useState(false)
   const [error, setError] = useState('')
   const retryTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const resultsRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     api
@@ -155,13 +204,19 @@ export default function BacktestPage() {
     }
   }
 
-  async function run() {
-    clearTimeout(retryTimer.current)
-    const problem =
-      problemWith(strategy) ||
+  function settingsProblem(s: Strategy = strategy) {
+    return (
+      problemWith(s) ||
       (!(initialCash > 0) ? 'Starting cash must be above $0.' : '') ||
       (!(costPct >= 0 && costPct <= 5) ? 'Trading cost must be between 0 and 5%.' : '') ||
       (from >= to ? 'The start date must be before the end date.' : '')
+    )
+  }
+
+  // `s` lets the optimizer's "Load & run" run its settings right away, before state updates land.
+  async function run(s: Strategy = strategy) {
+    clearTimeout(retryTimer.current)
+    const problem = settingsProblem(s)
     if (problem) {
       setError(problem)
       return
@@ -170,15 +225,16 @@ export default function BacktestPage() {
     setError('')
     setRunning(true)
     try {
-      const response = await api.post<BacktestResult | { status: 'loading' }>('/backtest', { ticker, strategy, from, to, initialCash, costPct })
+      const response = await api.post<BacktestResult | { status: 'loading' }>('/backtest', { ticker, strategy: s, from, to, initialCash, costPct })
       if (response.data.status === 'loading') {
         // The server is fetching a year of news for this ticker; try again shortly.
         setWaitingForNews(true)
-        retryTimer.current = setTimeout(run, LOADING_POLL_MS)
+        retryTimer.current = setTimeout(() => run(s), LOADING_POLL_MS)
         return
       }
       setWaitingForNews(false)
       setResult(response.data)
+      resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     } catch (err) {
       setWaitingForNews(false)
       setError(getErrorMessage(err))
@@ -282,8 +338,8 @@ export default function BacktestPage() {
         />
 
         <div className="flex flex-wrap gap-6">
-          <OptionalPercent label="Stop loss" hint="Sell if the price falls this far below what you paid" value={strategy.stopLossPct} onChange={(stopLossPct) => editStrategy({ ...strategy, stopLossPct })} />
-          <OptionalPercent label="Take profit" hint="Sell once the price rises this far above what you paid" value={strategy.takeProfitPct} onChange={(takeProfitPct) => editStrategy({ ...strategy, takeProfitPct })} />
+          <OptionalPercent label="Stop loss" hint="Sells during the day as soon as the price falls this far below what you paid" value={strategy.stopLossPct} onChange={(stopLossPct) => editStrategy({ ...strategy, stopLossPct })} />
+          <OptionalPercent label="Take profit" hint="Sells during the day as soon as the price rises this far above what you paid" value={strategy.takeProfitPct} onChange={(takeProfitPct) => editStrategy({ ...strategy, takeProfitPct })} />
         </div>
 
         {newsRule && (
@@ -291,7 +347,7 @@ export default function BacktestPage() {
         )}
 
         <div className="flex flex-wrap items-center gap-4">
-          <Button onClick={run} disabled={running || waitingForNews || !ticker} className="px-6 py-2.5 text-base">
+          <Button onClick={() => run()} disabled={running || waitingForNews || !ticker} className="px-6 py-2.5 text-base">
             {running ? 'Running…' : 'Run backtest'}
           </Button>
           {waitingForNews && <span className="text-sm text-muted">Loading a year of news for {ticker}. The first time can take a few minutes for widely covered stocks…</span>}
@@ -299,10 +355,27 @@ export default function BacktestPage() {
         <ErrorMessage message={error} />
       </section>
 
-      {result && <Results result={result} />}
+      <div ref={resultsRef} className="scroll-mt-6">
+        {result && <Results result={result} />}
+      </div>
+
+      <Optimizer
+        ticker={ticker}
+        tickers={tickers ?? []}
+        strategy={strategy}
+        from={from}
+        to={to}
+        initialCash={initialCash}
+        costPct={costPct}
+        validate={() => settingsProblem()}
+        onUse={(s) => {
+          editStrategy(s)
+          run(s)
+        }}
+      />
 
       <p className="text-xs text-dim">
-        Rules are checked at each day's close and trades happen at the next day's open. Long only: fully invested or fully in cash. Prices are adjusted for splits
+        Rules are checked at each day's close and trades happen at the next day's open. Stop loss and take profit act like real orders: they trigger during the day when the day's low or high reaches them (at the open if the stock gaps past them; if both are reached on one day, the stop is assumed first). Long only: fully invested or fully in cash. Prices are adjusted for splits
         and dividends. Past results don't predict future returns. Not investment advice.
       </p>
     </div>

@@ -1,4 +1,4 @@
-import { ema, percentChange, rsi, sma, type Series } from "./indicators.js";
+import { bollinger, ema, highest, lowest, macd, percentChange, rsi, sma, wma, type BollingerBand, type MacdLine, type Series } from "./indicators.js";
 import type { DailyBar } from "./prices.js";
 import { round2 } from "./sentimentLexicon.js";
 
@@ -15,7 +15,14 @@ export type Operand =
   | { kind: "sma"; period: number }
   | { kind: "ema"; period: number }
   | { kind: "rsi"; period: number }
+  | { kind: "wma"; period: number }
   | { kind: "change"; period: number } // % change over `period` days
+  | { kind: "macd"; line: MacdLine; fast: number; slow: number; signal: number }
+  | { kind: "bollinger"; band: BollingerBand; period: number; deviations: number }
+  | { kind: "high"; period: number } // highest close of the previous `period` days
+  | { kind: "low"; period: number } // lowest close of the previous `period` days
+  | { kind: "volume" } // shares traded that day
+  | { kind: "avgVolume"; period: number }
   | { kind: "sentiment" } // 7-day news sentiment, -1..+1
   | { kind: "value"; value: number }; // a fixed number
 
@@ -84,6 +91,41 @@ export interface BacktestResult {
 
 export class BacktestError extends Error {}
 
+// What each indicator is measured in. A condition can only compare things in the same unit
+// (or with a fixed number): "price is below its 50-day average" makes sense, "price is below
+// its 5-day % change" (dollars vs percent) doesn't.
+export type Unit = "price" | "percent" | "rsi" | "macd" | "volume" | "sentiment" | "number";
+
+const UNITS: Record<Operand["kind"], Unit> = {
+  price: "price",
+  sma: "price",
+  ema: "price",
+  wma: "price",
+  bollinger: "price",
+  high: "price",
+  low: "price",
+  change: "percent",
+  rsi: "rsi",
+  macd: "macd",
+  volume: "volume",
+  avgVolume: "volume",
+  sentiment: "sentiment",
+  value: "number",
+};
+
+export function unitOf(o: Operand): Unit {
+  return UNITS[o.kind];
+}
+
+// Returns why a condition doesn't make sense, or null if it's fine.
+export function conditionProblem(c: Condition): string | null {
+  const [a, b] = [unitOf(c.left), unitOf(c.right)];
+  if (a === "number" && b === "number") return "A condition needs at least one indicator, not two fixed numbers.";
+  if (a !== b && a !== "number" && b !== "number") return `Can't compare ${c.left.kind} (${a}) with ${c.right.kind} (${b}); they're measured in different units.`;
+  if (operandKey(c.left) === operandKey(c.right)) return "Both sides of a condition are the same, so it can never be true.";
+  return null;
+}
+
 export function usesSentiment(strategy: Strategy): boolean {
   return [...strategy.entry.conditions, ...strategy.exit.conditions].some(
     (c) => c.left.kind === "sentiment" || c.right.kind === "sentiment",
@@ -92,11 +134,11 @@ export function usesSentiment(strategy: Strategy): boolean {
 
 // ---- Indicator values ---------------------------------------------------------------------
 
-function operandKey(o: Operand): string {
-  return "period" in o ? `${o.kind}:${o.period}` : o.kind === "value" ? `value:${o.value}` : o.kind;
+export function operandKey(o: Operand): string {
+  return JSON.stringify(o);
 }
 
-function computeSeries(o: Operand, closes: number[], sentiment: Series | undefined): Series {
+function computeSeries(o: Operand, bars: DailyBar[], closes: number[], sentiment: Series | undefined): Series {
   switch (o.kind) {
     case "price":
       return closes;
@@ -104,16 +146,36 @@ function computeSeries(o: Operand, closes: number[], sentiment: Series | undefin
       return sma(closes, o.period);
     case "ema":
       return ema(closes, o.period);
+    case "wma":
+      return wma(closes, o.period);
     case "rsi":
       return rsi(closes, o.period);
     case "change":
       return percentChange(closes, o.period);
+    case "macd":
+      return macd(closes, o.fast, o.slow, o.signal, o.line);
+    case "bollinger":
+      return bollinger(closes, o.period, o.deviations, o.band);
+    case "high":
+      return highest(closes, o.period);
+    case "low":
+      return lowest(closes, o.period);
+    case "volume":
+      return bars.map((b) => b.volume);
+    case "avgVolume":
+      return sma(
+        bars.map((b) => b.volume),
+        o.period,
+      );
     case "sentiment":
       return sentiment ?? closes.map(() => null);
     case "value":
       return closes.map(() => o.value);
   }
 }
+
+// Indicator values can be shared between runs on the same bars (the optimizer runs hundreds).
+export type SeriesCache = Map<string, Series>;
 
 // ---- Conditions ---------------------------------------------------------------------------
 
@@ -159,7 +221,13 @@ function maxDrawdown(values: number[]): number {
 
 // `bars` are oldest first and may start well before `from`, so indicators have history to warm
 // up on. `sentiment` (optional) holds the 7-day news score for each bar.
-export function runBacktest(bars: DailyBar[], strategy: Strategy, settings: BacktestSettings, sentiment?: Series): BacktestResult {
+export function runBacktest(
+  bars: DailyBar[],
+  strategy: Strategy,
+  settings: BacktestSettings,
+  sentiment?: Series,
+  cache: SeriesCache = new Map(),
+): BacktestResult {
   const start = bars.findIndex((b) => b.date >= settings.from);
   let end = -1;
   for (let i = bars.length - 1; i >= 0; i--) {
@@ -171,12 +239,11 @@ export function runBacktest(bars: DailyBar[], strategy: Strategy, settings: Back
   if (start < 0 || end - start < 1) throw new BacktestError("Not enough price history in that date range.");
 
   const closes = bars.map((b) => b.close);
-  const cache = new Map<string, Series>();
   const get: Lookup = (o) => {
     const key = operandKey(o);
     let series = cache.get(key);
     if (!series) {
-      series = computeSeries(o, closes, sentiment);
+      series = computeSeries(o, bars, closes, sentiment);
       cache.set(key, series);
     }
     return series;
@@ -193,6 +260,20 @@ export function runBacktest(bars: DailyBar[], strategy: Strategy, settings: Back
   const equity: EquityPoint[] = [];
   const holdShares = (settings.initialCash * (1 - cost)) / bars[start]!.open;
 
+  function sell(date: string, price: number, reason: ExitReason) {
+    cash = shares * price * (1 - cost);
+    trades.push({
+      entryDate: entry!.date,
+      entryPrice: entry!.price,
+      exitDate: date,
+      exitPrice: price,
+      returnPct: round2((cash / entry!.spent - 1) * 100),
+      reason,
+    });
+    shares = 0;
+    entry = null;
+  }
+
   for (let i = start; i <= end; i++) {
     const bar = bars[i]!;
 
@@ -203,31 +284,29 @@ export function runBacktest(bars: DailyBar[], strategy: Strategy, settings: Back
       cash = 0;
       entry = { date: bar.date, price: bar.open, spent };
     } else if (pending?.side === "sell" && entry) {
-      cash = shares * bar.open * (1 - cost);
-      trades.push({
-        entryDate: entry.date,
-        entryPrice: entry.price,
-        exitDate: bar.date,
-        exitPrice: bar.open,
-        returnPct: round2((cash / entry.spent - 1) * 100),
-        reason: pending.reason,
-      });
-      shares = 0;
-      entry = null;
+      sell(bar.date, bar.open, pending.reason);
     }
     pending = null;
 
-    // 2. Value the account at today's close.
+    // 2. Stop loss / take profit work like real orders sitting with a broker: they trigger
+    //    during the day when the low / high reaches them and fill at that price, or at the
+    //    open if the stock gapped past them overnight. Daily bars don't say which came first
+    //    when both are reached on the same day, so the stop is assumed first (the cautious choice).
+    if (entry) {
+      const stop = strategy.stopLossPct != null ? entry.price * (1 - strategy.stopLossPct / 100) : null;
+      const target = strategy.takeProfitPct != null ? entry.price * (1 + strategy.takeProfitPct / 100) : null;
+      if (stop !== null && bar.low <= stop) sell(bar.date, Math.min(stop, bar.open), "stopLoss");
+      else if (target !== null && bar.high >= target) sell(bar.date, Math.max(target, bar.open), "takeProfit");
+    }
+
+    // 3. Value the account at today's close.
     if (shares > 0) investedDays++;
     equity.push({ date: bar.date, strategy: cash + shares * bar.close, buyHold: holdShares * bar.close });
 
-    // 3. Decide tomorrow's order from today's close. (Nothing to decide on the last day.)
+    // 4. Decide tomorrow's order from today's close. (Nothing to decide on the last day.)
     if (i === end) break;
     if (entry) {
-      const movePct = (bar.close / entry.price - 1) * 100;
-      if (strategy.stopLossPct != null && movePct <= -strategy.stopLossPct) pending = { side: "sell", reason: "stopLoss" };
-      else if (strategy.takeProfitPct != null && movePct >= strategy.takeProfitPct) pending = { side: "sell", reason: "takeProfit" };
-      else if (matches(strategy.exit, i, get)) pending = { side: "sell", reason: "rule" };
+      if (matches(strategy.exit, i, get)) pending = { side: "sell", reason: "rule" };
     } else if (matches(strategy.entry, i, get)) {
       pending = { side: "buy" };
     }
