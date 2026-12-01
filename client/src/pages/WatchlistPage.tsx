@@ -75,7 +75,7 @@ export default function WatchlistPage() {
                   const s = sentiment[a.ticker]
                   return (
                     <article key={a.ticker} className="overflow-hidden rounded-xl border border-line">
-                      <div className="flex items-start justify-between gap-4 bg-navy px-5 py-5 sm:px-7">
+                      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 bg-navy px-5 py-5 sm:px-7">
                         <StockName ticker={a.ticker} name={a.name} />
                         <SentimentBadge sentiment={s} />
                       </div>
@@ -109,7 +109,8 @@ export default function WatchlistPage() {
 
       <p className="text-xs text-dim">
         Buy / Hold / Sell columns are based on Wall Street analyst consensus from Finnhub. ETFs and unrated stocks are listed under
-        Hold. The sentiment badge is separate: it scores the last week of news headlines from −1 to +1. Not investment advice.
+        Hold. The News badge on each card is separate: it scores the last week of news headlines from −1 to +1 (Positive above +0.30,
+        Negative below −0.30, otherwise Neutral). Not investment advice.
       </p>
     </div>
   )
@@ -119,7 +120,7 @@ export default function WatchlistPage() {
 function SentimentBadge({ sentiment }: { sentiment: Sentiment | undefined }) {
   if (!sentiment || sentiment.error) return null
   return (
-    <div className="shrink-0 text-right">
+    <div className="shrink-0">
       <div className="text-xs font-medium tracking-wide text-muted uppercase">News</div>
       {sentiment.score === null ? (
         <div className="text-sm text-muted">No signal</div>

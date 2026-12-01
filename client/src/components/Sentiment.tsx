@@ -10,11 +10,19 @@ const SIGNAL_STYLES: Record<SentimentSignal, string> = {
   sell: 'border-danger/50 text-danger',
 }
 
+// The server calls these buy / hold / sell, but the page says Positive / Neutral / Negative so
+// they can't be mixed up with the analyst Buy / Hold / Sell rating on the Watchlist page.
+const SIGNAL_LABELS: Record<SentimentSignal, string> = {
+  buy: 'Positive',
+  hold: 'Neutral',
+  sell: 'Negative',
+}
+
 export function SignalPill({ signal }: { signal: SentimentSignal | null }) {
   if (!signal) return null
   return (
     <span className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-wide uppercase ${SIGNAL_STYLES[signal]}`}>
-      {signal}
+      {SIGNAL_LABELS[signal]}
     </span>
   )
 }
